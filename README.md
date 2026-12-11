@@ -53,3 +53,18 @@ Prepare the required OpenWrt dependencies as described in the [original project 
 After manually installing or upgrading the packages, check whether Ruantiblock is enabled at boot; autostart may be disabled. Enable it in LuCI under System → Startup or run `/etc/init.d/ruantiblock enable`. Check its status with `/etc/init.d/ruantiblock enabled`. The autoinstaller enables autostart automatically.
 
 Use `SHA256SUMS` inside the archive to verify the packages. Installation and upgrade commands are included in the release description.
+
+## ☕ Support development
+
+If you find this project useful, you can support its continued development.
+
+- **Boosty** — [boosty.to/numbereleven](https://boosty.to/numbereleven)
+- **Telegram Wallet** — USDT on the TON network
+
+![TON wallet QR code](.github/assets/TON.png)
+
+~~~
+UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU
+~~~
+
+Thank you for your support!
