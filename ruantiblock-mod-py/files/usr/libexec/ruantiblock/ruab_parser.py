@@ -188,6 +188,11 @@ class Config:
         if cls.BLLIST_IP_EXCLUDED_ENABLE:
             cls._load_filter(file_path or cls.BLLIST_IP_EXCLUDED_FILE,
                              cls.BLLIST_IP_EXCLUDED_ITEMS)
+            # Do not recreate excluded addresses by collapsing other hosts to /24.
+            for entry in cls.BLLIST_IP_EXCLUDED_ITEMS:
+                subnet, _, host = entry.rpartition(".")
+                if subnet and (host.isdigit() or host == "0/24"):
+                    cls.BLLIST_GR_EXCLUDED_NETS_PATTERNS.add(subnet + ".")
 
     @staticmethod
     def makeIPv4Network(s):
@@ -237,6 +242,10 @@ class Config:
                     if net.overlaps(ip_obj):
                         return True
         return False
+
+    def can_group_subnet(self, subnet):
+        return (subnet not in self.BLLIST_GR_EXCLUDED_NETS_PATTERNS
+                and not (self.BLLIST_CIDR_EXCLUDED_ENABLE and self.check_cidr_overlap(subnet + "0/24")))
 
 
 class ParserError(Exception):
@@ -383,11 +392,8 @@ class BlackListParser(Config):
             if getattr(self, "BLLIST_CIDR_EXCLUDED_ENABLE", 0) and self.check_cidr_overlap(value):
                 return
             subnet = self._get_subnet(value)
-            if subnet in self.BLLIST_GR_EXCLUDED_NETS_PATTERNS or (
-                not self.BLLIST_IP_LIMIT or (
-                    subnet not in self.ip_subnet_dict or self.ip_subnet_dict[subnet] < self.BLLIST_IP_LIMIT
-                )
-            ):
+            if (not self.BLLIST_IP_LIMIT or self.ip_subnet_dict.get(subnet, 0) < self.BLLIST_IP_LIMIT
+                    or not self.can_group_subnet(subnet)):
                 self.ip_dict[value] = subnet
                 self.ip_subnet_dict[subnet] = (self.ip_subnet_dict.get(subnet) or 0) + 1
             elif subnet:
@@ -649,9 +655,8 @@ class OptimizeConfig(Config):
         optimized_set = set()
         for ip_addr, subnet in self.ip_dict.items():
             if subnet in self.ip_subnet_dict:
-                if subnet not in self.BLLIST_GR_EXCLUDED_NETS_PATTERNS and (
-                    self.BLLIST_IP_LIMIT and self.ip_subnet_dict[subnet] >= self.BLLIST_IP_LIMIT
-                ):
+                if (self.BLLIST_IP_LIMIT and self.ip_subnet_dict[subnet] >= self.BLLIST_IP_LIMIT
+                        and self.can_group_subnet(subnet)):
                     self.cidr_set.add(f"{subnet}0/24")
                     del(self.ip_subnet_dict[subnet])
                 else:
@@ -752,12 +757,11 @@ class RblHybrid(BlackListParser):
     def __init__(self):
         super().__init__()
         self.url = self.RBL_ALL_URL
-        self.records_separator = '{"appearDate": '
-        self.ips_separator = ", "
-        self.domains_regexp = re.compile(r'"domains":\s*\[(.*?)\]')
-        self.ips_regexp = re.compile(r'"ips":\s*\[([a-f0-9/.:", ]*)\]')
-        self.domain_item_regexp = re.compile(r'"([^"]+)"')
-        self.org_value_regexp = re.compile(r'"name":\s*"((?:[^"\\]|\\.)*)"')
+        self.records_separator = '"appearDate"'
+        self.domains_regexp = re.compile(r'"domains"\s*:\s*\[([^\]]*)\]')
+        self.ips_regexp = re.compile(r'"ips"\s*:\s*\[([^\]]*)\]')
+        self.item_regexp = re.compile(r'"([^"]*)"')
+        self.org_value_regexp = re.compile(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
     def parser_func(self):
         for url in self.url:
@@ -769,8 +773,7 @@ class RblHybrid(BlackListParser):
                     ips_match = self.ips_regexp.search(entry)
                     if not domains_match and not ips_match:
                         continue
-                    ip_string = ips_match.group(1).replace('"', "") if ips_match else ""
-                    domains = self.domain_item_regexp.findall(domains_match.group(1)) if domains_match else []
+                    domains = self.item_regexp.findall(domains_match.group(1)) if domains_match else []
                     matched = False
                     for fqdn_string in domains:
                         try:
@@ -778,8 +781,8 @@ class RblHybrid(BlackListParser):
                             matched = True
                         except FieldValueError:
                             pass
-                    if not matched and ip_string:
-                        for i in ip_string.split(self.ips_separator):
+                    if not matched and ips_match:
+                        for i in self.item_regexp.findall(ips_match.group(1)):
                             self.ip_value_processing(i)
 
 class RblDPI(BlackListParser):
@@ -787,8 +790,8 @@ class RblDPI(BlackListParser):
         super().__init__()
         self.url = self.RBL_DPI_URL
         self.BLLIST_MIN_ENTRIES = 0
-        self.records_separator = '{"domains"'
-        self.entry_regexp = re.compile(r': \[(.*?)\]')
+        self.records_separator = '"domains"'
+        self.entry_regexp = re.compile(r'^\s*:\s*\[([^\]]*)\]')
 
     def parser_func(self):
         for url in self.url:
@@ -798,9 +801,9 @@ class RblDPI(BlackListParser):
                     continue
                 fqdn_string = res.group(1)
                 if fqdn_string:
-                    for i in fqdn_string.split(', "'):
+                    for i in re.findall(r'"([^"]+)"', fqdn_string):
                         try:
-                            self.fqdn_value_processing(i.strip('"'))
+                            self.fqdn_value_processing(i)
                         except FieldValueError:
                             pass
 
@@ -815,7 +818,7 @@ class RblFQDN(RblHybrid):
                     domains_match = self.domains_regexp.search(entry)
                     if not domains_match:
                         continue
-                    for fqdn_string in self.domain_item_regexp.findall(domains_match.group(1)):
+                    for fqdn_string in self.item_regexp.findall(domains_match.group(1)):
                         try:
                             self.fqdn_value_processing(fqdn_string)
                         except FieldValueError:
@@ -832,10 +835,8 @@ class RblIp(RblHybrid):
                     ips_match = self.ips_regexp.search(entry)
                     if not ips_match:
                         continue
-                    ip_string = ips_match.group(1).replace('"', "")
-                    if ip_string:
-                        for i in ip_string.split(self.ips_separator):
-                            self.ip_value_processing(i)
+                    for i in self.item_regexp.findall(ips_match.group(1)):
+                        self.ip_value_processing(i)
 
 
 class ZiHybrid(BlackListParser):

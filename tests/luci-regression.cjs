@@ -206,33 +206,41 @@ async function pollingScenario(mode) {
                 form: { Value: classes, GridSection: classes },
                 fs: {
                     write: (p, data) => { writes.push([p, data]); return Promise.resolve(); },
-                    exec: () => Promise.resolve({ code: 2 }),
-                    exec_direct: () => Promise.resolve(''),
+                    exec: () => Promise.resolve({ code: 0 }),
+                    exec_direct: (cmd, args) => { writes.push(args); return Promise.resolve(''); },
                 },
                 tools: { appName: 'ruantiblock', execPath: '/usr/bin/ruantiblock', userListsDir: '/etc/ruantiblock/user_lists' },
-                ui: { ...ui, changes: { apply: () => Promise.resolve() } },
+                uci: { changes: async () => ({ ruantiblock: [['remove', 'list1']] }) },
+                ui: { ...ui, changes: { apply() {} } },
             });
-            page.pendingRemovedUserLists = new Set();
-            page.onUciReverted = () => page.pendingRemovedUserLists.clear();
-            global.document.addEventListener('uci-reverted', page.onUciReverted);
-            page.appStatusCode = 2;
+            page.watchApply();
             page.handleSave = () => Promise.resolve();
             const grid = Object.create(page.CBIUserInstancesGrid);
             grid.ownerView = page;
             grid.super = () => Promise.resolve('removed');
             await grid.handleRemove('list1', {});
             assert.equal(writes.length, 0, 'file was wiped before Save & Apply');
-            assert(page.pendingRemovedUserLists.has('list1'));
-            // uci-reverted clears pending list without touching disk.
+            await page.handleSaveApply({}, '0');
+            assert.equal(writes.length, 0, 'apply has not been confirmed');
             listeners['uci-reverted']();
-            assert.equal(page.pendingRemovedUserLists.size, 0);
+            await listeners['uci-applied']();
             assert.equal(writes.length, 0);
-            // Remove + Save & Apply clears disk file.
             await grid.handleRemove('list1', {});
             await page.handleSaveApply({}, '0');
-            assert.deepEqual(writes, [['/etc/ruantiblock/user_lists/list1', '']]);
+            await listeners['uci-applied']();
+            assert.deepEqual(writes, [['/etc/ruantiblock/user_lists/list1', ''], ['restart']]);
+            // Reusing a pending ID must not overwrite the old file on cancel.
+            await grid.handleRemove('list1', {});
+            const editor = Object.create(page.CBIBlockFileEdit);
+            editor.__init__({}, { section: 'list1' }, page, 'list1', '/fixture/list1');
+            await editor.load();
+            await editor.write('list1', 'new.example\n');
+            assert.equal(writes.length, 2);
+            await listeners['uci-applied']();
+            assert.deepEqual(writes[2], ['/etc/ruantiblock/user_lists/list1', 'new.example\n']);
             page.remove();
             assert.equal(listeners['uci-reverted'], undefined);
+            assert.equal(listeners['uci-applied'], undefined);
         } finally {
             global.document.addEventListener = prevAdd;
             global.document.removeEventListener = prevRemove;

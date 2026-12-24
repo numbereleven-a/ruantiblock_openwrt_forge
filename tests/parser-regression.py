@@ -110,3 +110,23 @@ rbl._split_entries = lambda _u: [
 rbl.parser_func()
 assert "esc.example.com" in rbl.fqdn_dict, rbl.fqdn_dict
 print("PASS python-rbl-key-order-and-escaped-name")
+
+raw = (b'[{"appearDate":1,"domains":["a.example.com"],"ips":[]},'
+       b'{"appearDate":2,\n"ips" : ["192.0.2.1","192.0.2.2"],"domains":[]}]')
+rbl = module.RblHybrid()
+rbl.BLLIST_MIN_ENTRIES = 3
+rbl.prepare_data = lambda _: iter([raw[:7], raw[7:60], raw[60:], None])
+assert rbl.run() == 0
+assert set(rbl.fqdn_dict) == {"a.example.com"} and set(rbl.ip_dict) == {"192.0.2.1", "192.0.2.2"}
+print("PASS python-rbl-compact-stream")
+
+module.Config.BLLIST_IP_LIMIT = 2
+module.Config.BLLIST_CIDR_EXCLUDED_ENABLE = 1
+module.Config.BLLIST_CIDR_EXCLUDED_ITEMS = [module.IPv4Network("192.0.2.0/25")]
+limited = module.BlackListParser()
+for i in (1, 150, 151, 152):
+    limited.ip_value_processing(f"192.0.2.{i}")
+oc = module.OptimizeConfig([limited])
+oc.optimize()
+assert not oc.cidr_set and oc.ip_dict == {"192.0.2.150", "192.0.2.151", "192.0.2.152"}
+print("PASS python-grouping-respects-excluded-cidr")

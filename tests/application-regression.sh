@@ -44,6 +44,33 @@ clients_failure() (
 )
 check instance-reports-client-set-load-failure clients_failure
 
+reload_failure() (
+ load Reload
+ load ReloadNftRules
+ DATA_DIR="$WORK" NFT_CMD=test_nft DEBUG=0
+ CheckStatus() { test "$active" = 1; }
+ MakeToken() { :; }; PidFileActive() { return 1; }
+ EnsureVpnRouteMonitor() { :; }
+ MakeInstancesCache() { echo cached >> "$WORK/reload-actions"; }
+ NftRouteDelete() { echo "del $1" >> "$WORK/reload-actions"; }
+ NftRouteAdd() { echo "add $*" >> "$WORK/reload-actions"; }
+ DeleteNftRules() { $NFT_CMD delete chain ip rb_batch_review old; NftRouteDelete 150; }
+ AddInstancesNftSets() { $NFT_CMD add set ip rb_batch_review clients '{ type ipv4_addr; }'; }
+ UpdateLocalIpSets() { :; }
+ AddNftRules() { $NFT_CMD add chain ip rb_batch_review old; NftRouteAdd vpn 150 9 tun0 192.0.2.1; }
+ test_nft() {
+   if [ "$1" = delete ]; then active=0; return 0; fi
+   [ "$1" = -f ] && grep -q '^add set .* clients ' "$2" && test "$reject" = 0
+ }
+ active=1 reject=1
+ Reload >/dev/null 2>&1 && exit 1
+ CheckStatus && test ! -s "$WORK/reload-actions" || exit 1
+ reject=0
+ Reload >/dev/null 2>&1 && grep -q '^add vpn 150 9 tun0 192.0.2.1$' "$WORK/reload-actions" &&
+ grep -q '^cached$' "$WORK/reload-actions"
+)
+check failed-reload-preserves-routes-and-allows-retry reload_failure
+
 if [ "$REAL" = 1 ]; then
  load UpdateBllistSets
  DATA_DIR="$WORK"

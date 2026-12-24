@@ -17,7 +17,7 @@ return view.extend({
 
 	appStatusCode           : null,
 
-	pendingRemovedUserLists : null,
+	pendingListWrites       : null,
 
 	depends(elem, key, array, empty=true) {
 		if(empty && array.length === 0) {
@@ -126,11 +126,14 @@ return view.extend({
 			if(this.readFailed)
 				return Promise.reject(new Error(_('Unable to read the contents')));
 
+			// A new section can reuse an ID whose deletion is still unconfirmed.
+			let targetId = (this.section && this.section.section) || section_id;
+			if(this.ctx.pendingListWrites && this.ctx.pendingListWrites.has(targetId)) {
+				this.ctx.pendingListWrites.set(targetId, formvalue);
+				this.content = formvalue;
+				return Promise.resolve();
+			};
 			return fs.write(this.file, formvalue).then(rc => {
-				let targetId = (this.section && this.section.section) || section_id;
-				if(this.ctx && this.ctx.pendingRemovedUserLists && targetId) {
-					this.ctx.pendingRemovedUserLists.delete(targetId);
-				};
 				ui.addNotification(null, E('p', _('Contents have been saved.')),
 					'info');
 				if(this.callback) {
@@ -146,9 +149,8 @@ return view.extend({
 		load() {
 			this.readFailed = true;
 			let sectionId = this.section && this.section.section;
-			if(this.ctx && this.ctx.pendingRemovedUserLists && sectionId &&
-				this.ctx.pendingRemovedUserLists.has(sectionId)) {
-				this.content = '';
+			if(this.ctx.pendingListWrites && this.ctx.pendingListWrites.has(sectionId)) {
+				this.content = this.ctx.pendingListWrites.get(sectionId);
 				this.readFailed = false;
 				return Promise.resolve();
 			};
@@ -206,8 +208,8 @@ return view.extend({
 
 		handleRemove(section_id, ev) {
 			return Promise.resolve(this.super('handleRemove', [ section_id, ev ])).then(res => {
-				if(/^list\d+$/.test(section_id) && this.ownerView && this.ownerView.pendingRemovedUserLists) {
-					this.ownerView.pendingRemovedUserLists.add(section_id);
+				if(/^list\d+$/.test(section_id)) {
+					this.ownerView.pendingListWrites.set(section_id, '');
 				};
 				return res;
 			});
@@ -234,18 +236,7 @@ return view.extend({
 			return;
 		};
 		this.appStatusCode = data[0].code;
-		this.pendingRemovedUserLists = new Set();
-		if(typeof(document) === 'object' && document && document.addEventListener) {
-			if(this.onUciReverted) {
-				document.removeEventListener('uci-reverted', this.onUciReverted);
-			};
-			this.onUciReverted = () => {
-				if(this.pendingRemovedUserLists) {
-					this.pendingRemovedUserLists.clear();
-				};
-			};
-			document.addEventListener('uci-reverted', this.onUciReverted);
-		};
+		this.watchApply();
 		let p_dir_arr      = data[1];
 		let coreVersion    = tools.normalizeValue(data[2]) || '-';
 		let luciVersion    = tools.normalizeValue(data[3]) || '-';
@@ -913,31 +904,53 @@ return view.extend({
 			this.updateChecker.cancel();
 			this.updateChecker = null;
 		};
-		if(this.onUciReverted && typeof(document) === 'object' && document && document.removeEventListener) {
+		if(this.onUciReverted) {
 			document.removeEventListener('uci-reverted', this.onUciReverted);
+			document.removeEventListener('uci-applied', this.onUciApplied);
 			this.onUciReverted = null;
+			this.onUciApplied = null;
 		};
 	},
 
-	handleSaveApply(ev, mode) {
-		return this.handleSave(ev).then(() => {
-			return Promise.resolve(ui.changes.apply(mode == '0'));
-		}).then(() => {
-			if(this.pendingRemovedUserLists && this.pendingRemovedUserLists.size > 0) {
-				let toClear = Array.from(this.pendingRemovedUserLists);
-				this.pendingRemovedUserLists.clear();
-				return Promise.all(toClear.map(id =>
-					fs.write(`${tools.userListsDir}/${id}`, '').catch(() => {})
-				));
-			};
-		}).then(() => {
-			return L.resolveDefault(fs.exec(tools.execPath, [ 'raw-status' ]), { code: this.appStatusCode });
-		}).then(res => {
+	watchApply() {
+		if(this.onUciApplied)
+			return;
+		this.pendingListWrites = new Map();
+		this.onUciReverted = () => {
+			this.pendingListWrites.clear();
+			this.restartPending = false;
+		};
+		this.onUciApplied = () => {
+			if(!this.restartPending && !this.pendingListWrites.size)
+				return;
+			this.restartPending = false;
+			return Promise.all(Array.from(this.pendingListWrites, ([id, content]) =>
+				fs.write(`${tools.userListsDir}/${id}`, content).then(() => this.pendingListWrites.delete(id))
+			)).then(() => this.restartIfRunning()).catch(e => {
+				ui.addNotification(null, E('p', _('Error') + ': ' + e.message));
+			});
+		};
+		document.addEventListener('uci-reverted', this.onUciReverted);
+		document.addEventListener('uci-applied', this.onUciApplied);
+	},
+
+	restartIfRunning() {
+		return L.resolveDefault(fs.exec(tools.execPath, [ 'raw-status' ]), { code: this.appStatusCode }).then(res => {
 			let statusCode = (res && typeof(res.code) === 'number') ? res.code : this.appStatusCode;
 			this.appStatusCode = statusCode;
 			if(statusCode != 1 && statusCode != 2) {
 				return fs.exec_direct(tools.execPath, [ 'restart' ]);
 			};
+		});
+	},
+
+	handleSaveApply(ev, mode) {
+		return this.handleSave(ev).then(() => uci.changes()).then(changes => {
+			// File-only edits generate no UCI changes and no uci-applied event.
+			if(!Object.keys(changes).length)
+				return this.restartIfRunning();
+			this.restartPending = true;
+			ui.changes.apply(mode == '0');
 		});
 	},
 });

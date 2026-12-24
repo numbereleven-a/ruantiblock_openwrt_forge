@@ -13,7 +13,7 @@ check() {
     if "$@"; then printf 'PASS %s\n' "$label"; else printf 'FAIL %s\n' "$label"; FAILED=$((FAILED + 1)); fi
 }
 load_function() { eval "$(sed -n "/^${2}() {/,/^}/p" "$1")"; }
-for name in AddUserEntries ClearDataFiles DownloadNativeBlacklist PidFileActive Update UpdateBllistSets Start; do
+for name in AddUserEntries ClearDataFiles DownloadNativeBlacklist GetBlacklistFiles PidFileActive Update UpdateBllistSets Start; do
     load_function "$CORE" "$name"
 done
 load_function "$NFT_FUNCTIONS" NftCmdWrapper
@@ -42,13 +42,14 @@ IncludeUserInstanceVars() {
 }
 printf '#!/bin/sh\nprintf "fetch\\n" >> "$CALL_LOG"\nprintf "203.0.113.7\\nREMOTE.EXAMPLE\\n"\n' > "$WGET_CMD"
 chmod +x "$WGET_CMD"
-printf '198.51.100.1\n300.1.1.1\n198.51.100.0/99\nLOCAL.EXAMPLE\n' > "$WORK/lists/list1"
+printf '198.51.100.1\n300.1.1.1\n198.51.100.0/99\nLOCAL.EXAMPLE\n.bad.example\nwww..bad.example\n' > "$WORK/lists/list1"
 printf '192.0.2.7\n' > "$WORK/lists/list2"
 AddUserEntries > "$WORK/parser.log" 2>&1
 check parser-completed test "$?" -eq 0
 check invalid-ip-rejected sh -c '! grep -q 300.1.1.1 "$1"' sh "$IP_DATA_FILE_USER_INSTANCES"
 check invalid-prefix-rejected sh -c '! grep -q /99 "$1"' sh "$IP_DATA_FILE_USER_INSTANCES"
 check uppercase-domain-normalized grep -q 'local.example' "$DNSMASQ_DATA_FILE_USER_INSTANCES"
+check empty-domain-label-skipped sh -c '! grep -q bad.example "$1"' sh "$DNSMASQ_DATA_FILE_USER_INSTANCES"
 check remote-cache-written test -s "$DATA_DIR/user_remote/list1"
 cp "$IP_DATA_FILE_USER_INSTANCES" "$WORK/first-data.nft"
 old_cache=$(sha256sum "$DATA_DIR/user_remote/list1" 2>/dev/null)
@@ -121,8 +122,11 @@ check native-error-returned-to-caller test -s "$WORK/native-cleanup"
     esac
   }
   NATIVE_DNS_PAYLOAD='nftset=/example.org/4#ip#r#d'
+  printf 'old data\n' > "$IP_DATA_FILE"
   for bad_ip in \
     'flush ruleset' \
+    "$(printf 'table ip r {\nset i {type ipv4_addr;elements={300.1.1.1,};}\n}')" \
+    "$(printf 'table ip r {\nset c {type ipv4_addr;elements={192.0.2.0/33,};}\n}')" \
     "$(printf 'flush set ip r bi\ntable ip r {\nset c {type ipv4_addr;}\n}')" \
     "$(printf 'table ip r {\nset bi {type ipv4_addr;elements={0.0.0.0/0,};}\n}')" \
     "$(printf 'table ip r {\nset c {type ipv4_addr;}; add element ip r bi { 198.51.100.1 }; set i {type ipv4_addr;}\n}')" \
@@ -131,10 +135,12 @@ check native-error-returned-to-caller test -s "$WORK/native-cleanup"
     NATIVE_PAYLOAD="$bad_ip"
     DownloadNativeBlacklist >/dev/null 2>&1 && exit 1
   done
+  grep -q '^old data$' "$IP_DATA_FILE" || exit 1
   NATIVE_PAYLOAD=$(printf 'flush set ip r c\nflush set ip r i\ntable ip r {\nset c {type ipv4_addr;size 65535;policy memory;flags interval;auto-merge;elements={192.0.2.0/24,};}\nset i {type ipv4_addr;size 1000000;policy memory;flags dynamic;}\n}')
   for bad_dns in \
     'dhcp-script=/bin/sh' \
     'address=/bank.example/198.51.100.2' \
+    'nftset=/.example.org/4#ip#r#d' \
     'nftset=/example.org/4#ip#r#bd'
   do
     NATIVE_DNS_PAYLOAD="$bad_dns"
@@ -177,7 +183,8 @@ check delayed-restart-completed test -e "$DELAY_HELPER.done"
 # Failed data application must not pre-flush IP sets in the safe/default mode.
 ( MakeToken() { :; }; PidFileActive() { return 1; }; ClearStalePidFile() { :; }
   ToggleUPIDFile() { :; }; RestartDnsmasq() { :; }
-  GetBlacklistFiles() { :; }; UpdateBllistSets() { return 1; }
+  PreStartCheck() { :; }; PrepareBlacklistFiles() { :; }; MergeDnsmasqNftsets() { :; }
+  UpdateBllistSets() { return 1; }
   FlushInstancesNftSets() { printf '%s\n' "$1" >> "$WORK/flush.log"; }
   NFTSET_CLEAR_SETS=0; Update update >/dev/null 2>&1
 )
@@ -207,15 +214,19 @@ if [ "$USE_NFT" = 1 ]; then
     nft list set inet rb_review_217 ip.list1 > "$WORK/nft-after-failure"
     check actual-nft-transaction-preserved-old-ip grep -q '198.51.100.2' "$WORK/nft-after-failure"
     ( MakeToken() { :; }; PidFileActive() { return 1; }; ClearStalePidFile() { :; }
-      ToggleUPIDFile() { :; }; RestartDnsmasq() { :; }; GetBlacklistFiles() { :; }
+      ToggleUPIDFile() { :; }; RestartDnsmasq() { :; }; PreStartCheck() { :; }
+      PrepareBlacklistFiles() { cp "$WORK/bad.nft" "$IP_DATA_FILE_USER_INSTANCES"; }
+      MergeDnsmasqNftsets() { :; }
       load_function "$CORE" FlushInstancesNftSets
       load_function "$CORE" FlushNftSets
       NFT_CMD=nft; NFTSET_CLEAR_SETS=0; USER_INSTANCES_ALL='list1 list2'
-      IP_DATA_FILE_USER_INSTANCES="$WORK/bad.nft"
+      IP_DATA_FILE_USER_INSTANCES="$WORK/cached.nft"
+      cp "$WORK/first-data.nft" "$IP_DATA_FILE_USER_INSTANCES"
       IP_DATA_FILE_BYPASS="$WORK/absent-bypass"; IP_DATA_FILE="$WORK/absent-main"
       Update update > "$WORK/real-update-failure.log" 2>&1
     )
     check actual-update-failure-returned test "$?" -ne 0
+    check rejected-update-preserves-cache cmp "$WORK/first-data.nft" "$WORK/cached.nft"
     nft list set inet rb_review_217 ip.list1 > "$WORK/nft-after-update"
     check actual-update-preserved-old-ip grep -q '198.51.100.2' "$WORK/nft-after-update"
 fi

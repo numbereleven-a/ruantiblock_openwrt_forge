@@ -276,6 +276,11 @@ function Config:load_filter_files()
     end
     if self.BLLIST_IP_EXCLUDED_ENABLE then
         load_file(self.BLLIST_IP_EXCLUDED_FILE, self.BLLIST_IP_EXCLUDED_ITEMS)
+        -- Do not recreate excluded addresses by collapsing other hosts to /24.
+        for entry in pairs(self.BLLIST_IP_EXCLUDED_ITEMS) do
+            local subnet = entry:match("^(%d+%.%d+%.%d+%.)%d+$") or entry:match("^(%d+%.%d+%.%d+%.)0/24$")
+            if subnet then self.BLLIST_GR_EXCLUDED_NETS_PATTERNS[subnet] = true end
+        end
     end
     if self.BLLIST_CIDR_EXCLUDED_ENABLE then
         load_file(self.BLLIST_CIDR_EXCLUDED_FILE, self.BLLIST_CIDR_EXCLUDED_ITEMS, true,
@@ -337,6 +342,11 @@ function Config:check_cidr_overlap_net(ip)
         end
     end
     return false
+end
+
+function Config:can_group_subnet(subnet)
+    return not self.BLLIST_GR_EXCLUDED_NETS_PATTERNS[subnet]
+        and not (self.BLLIST_CIDR_EXCLUDED_ENABLE and self:check_cidr_overlap_net(subnet .. "0/24"))
 end
 
 Config:load_filter_files()
@@ -481,7 +491,9 @@ function BlackListParser:ip_value_processing(value)
                         if not (self.BLLIST_CIDR_EXCLUDED_ENABLE and self:check_cidr_overlap_ip(ip_entry)) then
                             local subnet = self:get_subnet(ip_entry)
                             if subnet then
-                                if self.BLLIST_GR_EXCLUDED_NETS_PATTERNS[subnet] or ((not self.BLLIST_IP_LIMIT or self.BLLIST_IP_LIMIT == 0) or (not self.ip_subnet_table[subnet] or self.ip_subnet_table[subnet] < self.BLLIST_IP_LIMIT)) then
+                                if not self.BLLIST_IP_LIMIT or self.BLLIST_IP_LIMIT == 0
+                                    or (self.ip_subnet_table[subnet] or 0) < self.BLLIST_IP_LIMIT
+                                    or not self:can_group_subnet(subnet) then
                                     self.ip_table[ip_entry] = subnet
                                     self.ip_subnet_table[subnet] = (self.ip_subnet_table[subnet] or 0) + 1
                                     self.ip_count = self.ip_count + 1
@@ -965,7 +977,8 @@ function OptimizeConfig:_optimize_ip_table()
     local optimized_table = {}
     for ipaddr, subnet in pairs(self.ip_table) do
         if self.ip_subnet_table[subnet] then
-            if (self.BLLIST_IP_LIMIT and self.BLLIST_IP_LIMIT > 0 and not self.BLLIST_GR_EXCLUDED_NETS_PATTERNS[subnet]) and self.ip_subnet_table[subnet] >= self.BLLIST_IP_LIMIT then
+            if self.BLLIST_IP_LIMIT and self.BLLIST_IP_LIMIT > 0
+                and self.ip_subnet_table[subnet] >= self.BLLIST_IP_LIMIT and self:can_group_subnet(subnet) then
                 self.cidr_table[string.format("%s0/24", subnet)] = true
                 self.ip_subnet_table[subnet] = nil
                 self.cidr_count = self.cidr_count + 1
@@ -1155,7 +1168,7 @@ end
     -- rublacklist.net
 
 local function extract_json_string_field(entry, key)
-    local _, pos = entry:find('"' .. key .. '":%s*"')
+    local _, pos = entry:find('"' .. key .. '"%s*:%s*"')
     if not pos then
         return ""
     end
@@ -1177,14 +1190,15 @@ local function extract_json_string_field(entry, key)
     return ""
 end
 
+local rbl_separator = '"appearDate"'
+
 local function iter_rbl_records(chunk)
     local pos = 1
-    local sep = '{"appearDate": '
     return function()
         if not chunk or pos > #chunk then
             return nil
         end
-        local s, e = chunk:find(sep, pos, true)
+        local s, e = chunk:find(rbl_separator, pos, true)
         if s then
             local rec = chunk:sub(pos, s - 1)
             pos = e + 1
@@ -1199,15 +1213,15 @@ end
 
 local Rbl = Class(BlackListParser, {
     url = Config.RBL_ALL_URL,
-    records_separator = '%{"appearDate": ',
+    records_separator = rbl_separator,
 })
 
 function Rbl:parser_func()
     return function(chunk)
         if chunk and chunk ~= "" then
             for rec in iter_rbl_records(chunk) do
-                local domains_raw = rec:match('"domains":%s*%[(.-)%]')
-                local ip_str = rec:match('"ips":%s*%[([a-f0-9/.:", ]*)%]')
+                local domains_raw = rec:match('"domains"%s*:%s*%[(.-)%]')
+                local ip_str = rec:match('"ips"%s*:%s*%[([a-fA-F0-9/.:",%s]*)%]')
                 if domains_raw or ip_str then
                     local org_str = extract_json_string_field(rec, "name")
                     if org_str == "" or not self:org_value_processing(org_str) then
@@ -1237,7 +1251,7 @@ function RblFQDN:parser_func()
     return function(chunk)
         if chunk and chunk ~= "" then
             for rec in iter_rbl_records(chunk) do
-                local domains_raw = rec:match('"domains":%s*%[(.-)%]')
+                local domains_raw = rec:match('"domains"%s*:%s*%[(.-)%]')
                 if domains_raw then
                     local org_str = extract_json_string_field(rec, "name")
                     if org_str == "" or not self:org_value_processing(org_str) then
@@ -1259,7 +1273,7 @@ function RblIp:parser_func()
     return function(chunk)
         if chunk and chunk ~= "" then
             for rec in iter_rbl_records(chunk) do
-                local ip_str = rec:match('"ips":%s*%[([a-f0-9/.:", ]*)%]')
+                local ip_str = rec:match('"ips"%s*:%s*%[([a-fA-F0-9/.:",%s]*)%]')
                 if ip_str then
                     local org_str = extract_json_string_field(rec, "name")
                     if org_str == "" or not self:org_value_processing(org_str) then
@@ -1275,14 +1289,14 @@ end
 local RblDPI = Class(BlackListParser, {
     url = Config.RBL_DPI_URL,
     BLLIST_MIN_ENTRIES = 0,
-    records_separator = '%{"domains"',
+    records_separator = '%]',
 })
 
 function RblDPI:parser_func()
     return function(chunk)
         if chunk and chunk ~= "" then
-            for fqdn_list in chunk:gmatch(': %[(.-)%]') do
-                for fqdn_str in fqdn_list:gmatch(self.fqdn_pattern) do
+            for fqdn_list in chunk:gmatch('"domains"%s*:%s*%[(.-)%]') do
+                for fqdn_str in fqdn_list:gmatch('"([^"]+)"') do
                     self:fqdn_value_processing(fqdn_str)
                 end
             end

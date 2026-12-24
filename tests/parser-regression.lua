@@ -120,3 +120,25 @@ local rbl = mod.Rbl:new()
 rbl:parser_func()('{"appearDate": "2025-01-01", "ips": ["203.0.113.5"], "domains": ["esc.example.com"], "name": "Org \\"Quoted\\""}')
 assert(rbl.fqdn_table["esc.example.com"] ~= nil)
 print("PASS lua-rbl-key-order-and-escaped-name")
+
+local raw = '[{"appearDate":1,"domains":["a.example.com"],"ips":[]},'
+    .. '{"appearDate":2,\n"ips" : ["192.0.2.1","192.0.2.2"],"domains":[]}]'
+local stream = mod.Rbl:new()
+local buffer, feed = stream:chunk_buffer(), stream:parser_func()
+feed(buffer(raw:sub(1, 7)))
+feed(buffer(raw:sub(8, 60)))
+feed(buffer(raw:sub(61)))
+feed(buffer(nil))
+assert(stream.fqdn_table["a.example.com"] and stream.ip_table["192.0.2.1"] and stream.ip_table["192.0.2.2"])
+print("PASS lua-rbl-compact-stream")
+
+mod.Config.BLLIST_IP_LIMIT = 2
+mod.Config.BLLIST_CIDR_EXCLUDED_ENABLE = true
+mod.Config.BLLIST_CIDR_EXCLUDED_ITEMS = {{it.get_network_addr("192.0.2.0/25")}}
+local limited = Parser:new()
+limited:ip_value_processing("192.0.2.1 192.0.2.150 192.0.2.151 192.0.2.152")
+local oc = mod.OptimizeConfig:new({ parsers_list = { limited } })
+oc:optimize()
+assert(not next(oc.cidr_table) and not oc.ip_table["192.0.2.1"])
+assert(oc.ip_table["192.0.2.150"] and oc.ip_table["192.0.2.151"] and oc.ip_table["192.0.2.152"])
+print("PASS lua-grouping-respects-excluded-cidr")

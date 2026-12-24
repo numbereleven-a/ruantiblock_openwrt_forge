@@ -58,9 +58,9 @@ Info() {
             };
         }'
     if [ $? -eq 0 ]; then
-        local _set_json
+        local _set_json _empty_set='{}'
         _set_json=$($NFT_CMD -j list set $NFT_TABLE "$NFTSET_DNSMASQ" 2> /dev/null)
-        printf ",\"dnsmasq\":%s" "${_set_json:-{}}"
+        printf ",\"dnsmasq\":%s" "${_set_json:-$_empty_set}"
         printf ",\"dnsmasq_user_instances\":["
         for _inst in $USER_INSTANCES_ALL
         do
@@ -72,7 +72,7 @@ Info() {
         printf "{\"dummy\": {}}]"
         if [ "$BYPASS_MODE" = "1" ]; then
             _set_json=$($NFT_CMD -j list set $NFT_TABLE "$NFTSET_BYPASS_FQDN" 2> /dev/null)
-            printf ",\"dnsmasq_bypass\":%s" "${_set_json:-{}}"
+            printf ",\"dnsmasq_bypass\":%s" "${_set_json:-$_empty_set}"
         fi
         printf "}"
     fi

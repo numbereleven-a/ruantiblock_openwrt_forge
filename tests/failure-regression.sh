@@ -28,7 +28,8 @@ preserve_preparation() (
 )
 check failed-preparation-preserves-live-and-source preserve_preparation
 update_failure() (
- GetBlacklistFiles() { return "$prepare_rc"; }
+ PreStartCheck() { :; }
+ PrepareBlacklistFiles() { return "$prepare_rc"; }
  UpdateBllistSets() { echo load >> "$WORK/actions"; }
  RestartDnsmasq() { echo restart >> "$WORK/actions"; return "$dns_rc"; }
  : > "$WORK/actions"
@@ -83,9 +84,11 @@ empty_status_info() (
  USER_ENTRIES_STATUS_FILE="$WORK/absent-user-status"
  : > "$UPDATE_STATUS_FILE"
  NftListBllistChainJson() { printf '{"nftables":[]}'; }
- NFT_CMD=true NFT_TABLE='ip r' NFTSET_DNSMASQ=d USER_INSTANCES_ALL='' BYPASS_MODE=0
- out=$(Info)
- printf '%s' "$out" | grep -q '"last_blacklist_update":{"status":false}'
+ NFT_CMD=NftListBllistChainJson NFT_TABLE='ip r' NFTSET_DNSMASQ=d USER_INSTANCES_ALL='' BYPASS_MODE=1
+ Info | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+assert data["last_blacklist_update"] == {"status": False}
+assert data["dnsmasq"] == data["dnsmasq_bypass"] == {"nftables": []}'
 )
 check empty-update-status-valid-json empty_status_info
 publish_failure() (

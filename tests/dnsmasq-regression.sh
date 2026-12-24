@@ -56,6 +56,9 @@ before=$(sha256sum "$DNSMASQ_CONFIG_FILE_BYPASS" "$DNSMASQ_CONFIG_FILE_USER_INST
 printf 'nftset=/broken/\n' > "$DNSMASQ_DATA_FILE_USER_INSTANCES"
 MergeDnsmasqNftsets >/dev/null 2>&1
 check malformed-rule-rejected test "$?" -ne 0
+printf 'nftset=/www..example.org/4#ip#r#d\n' > "$DNSMASQ_DATA_FILE_USER_INSTANCES"
+MergeDnsmasqNftsets >/dev/null 2>&1
+check empty-domain-label-rejected test "$?" -ne 0
 after=$(sha256sum "$DNSMASQ_CONFIG_FILE_BYPASS" "$DNSMASQ_CONFIG_FILE_USER_INSTANCES" "$DNSMASQ_CONFIG_FILE" "$DNSMASQ_DATA_FILE_NFTSETS")
 check failed-merge-preserves-live-config test "$before" = "$after"
 
