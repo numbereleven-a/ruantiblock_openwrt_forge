@@ -175,7 +175,7 @@ async function pollingScenario(mode) {
         });
         page.dialogDestroy = function() {};
         L.bind = fn => fn;
-        page.render([{ code: 0 }, { code: 0 }, true, '1', ['ruantiblock'], '2.3.0-r1', 'OK']);
+        page.render([{ code: 0 }, { code: 0 }, true, '1', ['ruantiblock'], '2.3.0-r2', 'OK']);
         assert(elements.btn_restart, 'missing btn_restart');
         assert.equal(elements.btn_restart.disabled, false);
         const restartPromise = elements.btn_restart.onclick();

@@ -1,5 +1,33 @@
 # Changelog / История изменений
 
+## 2.3.0-r2 core, LuCI and parser modules
+
+Package versions: `ruantiblock`, `luci-app-ruantiblock`, `ruantiblock-mod-lua` and `ruantiblock-mod-py` — `2.3.0-r2`.
+
+### English
+
+#### Fixed
+
+- Premature deletion of user list files before confirming changes in LuCI.
+- Incorrect statistics display in LuCI.
+- Potential hangs when processing malformed domains.
+- Loss of active rules when an nftables update failed.
+- List cache corruption after failed updates.
+- Incorrect handling of IP address and subnet exclusions during aggregation.
+- Rublacklist parsing errors in Lua and Python.
+
+### Русский
+
+#### Исправлено
+
+- Преждевременное удаление файлов пользовательских списков до подтверждения изменений в LuCI.
+- Ошибка отображения статистики в LuCI.
+- Возможное зависание при обработке некорректных доменов.
+- Потеря действующих правил при неудачном обновлении nftables.
+- Повреждение кэша списков при ошибках обновления.
+- Некорректная обработка исключений IP-адресов и подсетей при объединении адресов.
+- Ошибки обработки данных Rublacklist в парсерах Lua и Python.
+
 ## 2.3.0-r1 core, LuCI and parser modules
 
 Package versions: `ruantiblock`, `luci-app-ruantiblock`, `ruantiblock-mod-lua` and `ruantiblock-mod-py` — `2.3.0-r1`.

@@ -10,7 +10,7 @@ LUCI_APP=1
 HTTPS_DNS_PROXY=1
 
 OWRT_VERSION="24.10"
-RUAB_VERSION="2.3.0-r1"
+RUAB_VERSION="2.3.0-r2"
 RELEASE_BASE_URL="https://github.com/numbereleven-a/ruantiblock_openwrt_forge/releases/download/${RUAB_VERSION}"
 PKG_DIR=""
 trap '[ -n "$PKG_DIR" ] && rm -rf "$PKG_DIR"' EXIT HUP INT TERM
